@@ -1,0 +1,638 @@
+<!--2.0更新：增加右侧点击动作-->
+<!-- 1.2.0 增加放大后长按暂停旋转的操作。 -->
+<!-- 1.2.1 调校首帧等待，默认按 1 倍速播放，转速由素材决定。 -->
+<!--1.2.2更新：手动关闭桌面图标，以此来优化点击悬停误判为windows桌面鼠标拖动（选择框） -->
+<!--1.2.3更新：优化切换视频时的抖动-->
+<!-- 1.3 更新：优化动画逻辑：先换源再放大 -->
+<!-- 2.0 更新：点击缩小地球的右侧外缘可进入另一种放大模式。 -->
+<!-- 2.1 更新：缩小状态下可按住地球左滑移位、右滑返回。 -->
+
+<!doctype html>
+<html lang="zh-CN">
+<!-- 声明页面元数据和壁纸样式。 -->
+<head>
+  <!-- 设置字符编码、视口尺寸和页面标题。 -->
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>旋转地球壁纸</title>
+  <style>
+    /* 集中设置地球的位置、尺寸、缩放和播放速率。 */
+    :root {
+      --earth-x: 61%; /* 缩小状态下视频帧中心的横坐标，以桌面宽度为基准。 */
+      --earth-y: 50%; /* 缩小状态下视频帧中心的纵坐标，以桌面高度为基准。 */
+      --earth-swipe-x: 25%; /* 左滑后可见球心的横坐标，以桌面宽度为基准。 */
+      --earth-swipe-y: 50%; /* 左滑后可见球心的纵坐标，以桌面高度为基准。 */
+      --earth-video-width: min(130vh, 80vw); /* 取桌面高度的 130% 和宽度的 80% 中较小的值。 */
+      --earth-playback-rate: 1.0; /* 普通状态的播放速率，页面打开和缩小后使用。尽量保持1 */
+      --zoom-scale: 2.3; /* 点击放大后的尺寸倍率。 */
+      --zoom-x: 30%; /* 放大后可见球心的横坐标，以桌面宽度为基准。 */
+      --zoom-y: 60%; /* 放大后可见球心的纵坐标，以桌面高度为基准。 */
+      --zoom-duration: 600ms; /* 放大和还原各自的过渡时间。 */
+      --zoom-playback-rate: 1.0; /* 放大后的播放速率，1 为原速，0.5 为半速。尽量保持1 */
+      --right-zoom-scale: 1.6; /* 右侧外缘放大后的尺寸倍率。 */
+      --right-zoom-x: 80%; /* 右侧外缘放大后的球心横坐标。 */
+      --right-zoom-y: 50%; /* 右侧外缘放大后的球心纵坐标。 */
+      --right-zoom-duration: 500ms; /* 右侧外缘模式放大和还原各自的过渡时间。 */
+      --right-zoom-playback-rate: 1.0; /* 右侧外缘放大后的播放速率。 */
+      --globe-center-x: 69.6%; /* 素材中的球心位置，以视频帧宽度为基准。 */
+      --globe-center-y: 50%; /* 素材中的球心位置，以视频帧高度为基准。 */
+      --earth-disc: 53.9%; /* 素材中的可见球体直径占视频帧宽度的比例。 */
+      color-scheme: dark;
+    }
+
+    /* 让页面占满视口并隐藏滚动条。 */
+    html, body {
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      overflow: hidden;
+      background: #000;
+    }
+
+    /* 把星空图片铺在固定的全屏背景层。 */
+    .stars {
+      position: fixed;
+      inset: 0;
+      background: #000 url("./stars_2.png") center / cover no-repeat; /* 载入同目录的星空图，居中等比铺满视口。 */
+      pointer-events: none;
+    }
+
+    #earth, #earth-hit-clip {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+    }
+
+    /* 只裁切点击区，避免放大的球体拦截底部任务栏操作。 */
+    #earth-hit-clip {
+      clip-path: inset(0 0 var(--taskbar-overlap, 0px) 0);
+    }
+
+    #earth.is-right-zoom {
+      --active-zoom-x: var(--right-zoom-x);
+      --active-zoom-y: var(--right-zoom-y);
+      --active-zoom-scale: var(--right-zoom-scale);
+      --active-zoom-duration: var(--right-zoom-duration);
+    }
+
+    /* 视频和点击区共用位置和过渡参数。 */
+    .earth-layer {
+      position: absolute;
+      top: var(--earth-y);
+      left: var(--earth-x);
+      width: var(--earth-video-width);
+      aspect-ratio: 16 / 9; /* 视频共用同一画幅，切换时图层尺寸保持稳定。 */
+      transform-origin: var(--globe-center-x) var(--globe-center-y);
+      transform: translate(-50%, -50%) scale(1); /* 把视频中心对齐到 top 和 left 指定的位置。 */
+      transition-property: top, left, transform;
+      transition-duration: var(--active-zoom-duration, var(--zoom-duration));
+      transition-timing-function: ease-in-out;
+    }
+
+    #earth.is-shifted .earth-layer {
+      top: var(--earth-swipe-y);
+      left: var(--earth-swipe-x);
+      transform: translate(calc(-1 * var(--globe-center-x)), calc(-1 * var(--globe-center-y))) scale(1);
+    }
+
+    /* 将素材中的可见球心对齐到指定位置，再围绕球心放大图层。 */
+    #earth.is-zoomed .earth-layer {
+      top: var(--active-zoom-y, var(--zoom-y));
+      left: var(--active-zoom-x, var(--zoom-x));
+      transform: translate(calc(-1 * var(--globe-center-x)), calc(-1 * var(--globe-center-y)))
+        scale(var(--active-zoom-scale, var(--zoom-scale)));
+    }
+
+    /* 视频放在同一位置，由脚本显示当前播放的素材。 */
+    #earth video {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+    }
+
+    /* 当前播放的视频置于前景，遮住下方正在准备的新帧。 */
+    #earth video.is-current {
+      z-index: 1;
+    }
+
+    /* 在旧地球的不透明中心下方准备新帧，避免同时看到两条球体边缘。 */
+    #earth video.is-staged {
+      clip-path: circle(10% at var(--globe-center-x) var(--globe-center-y));
+    }
+
+    /* 让透明点击区与可见球体共用圆心，并随地球图层一起移动和缩放。 */
+    #earth-hit {
+      position: absolute;
+      top: var(--globe-center-y);
+      left: var(--globe-center-x);
+      width: var(--earth-disc);
+      aspect-ratio: 1;
+      transform: translate(-50%, -50%); /* 让点击区的中心落在 top 和 left 的交点。 */
+      clip-path: circle(50%); /* 把可点击范围裁成圆形。 */
+      border: 0;
+      border-radius: 50%;
+      padding: 0;
+      background: transparent;
+      pointer-events: auto; /* 让透明按钮接收指针事件。 */
+      cursor: zoom-in;
+    }
+
+    /* 放大后把鼠标指针切换为缩小图标。 */
+    #earth.is-zoomed #earth-hit {
+      cursor: zoom-out;
+    }
+
+    /* 用键盘聚焦按钮时显示高亮轮廓。 */
+    #earth-hit:focus-visible {
+      box-shadow: inset 0 0 0 2px #bce7ff;
+    }
+
+    /* 把视频错误提示居中显示。 */
+    #status {
+      position: fixed;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      margin: 0;
+      padding: 24px;
+      color: #e1e8f0;
+      text-align: center;
+      font: 1rem/1.5 "Segoe UI", "Microsoft YaHei", sans-serif;
+      pointer-events: none;
+    }
+
+    /* 有 hidden 属性时隐藏提示，覆盖上面的网格布局。 */
+    #status[hidden] {
+      display: none;
+    }
+  </style>
+</head>
+<!-- 组合星空背景、地球图层、状态提示和交互脚本。 -->
+<body>
+  <!-- 用独立图层显示星空背景。 -->
+  <div class="stars" aria-hidden="true"></div>
+  <!-- 视频和点击区共用同一个缩放状态。 -->
+  <div id="earth">
+    <div class="earth-layer" id="earth-visual">
+      <!-- 普通视频自动播放，放大视频先预读时长等元数据。 -->
+      <video id="earth-video" class="is-current" src="./earth_720p_30fps.webm" autoplay loop muted playsinline aria-label="旋转的地球"></video>
+      <video id="earth-zoom-video" src="./earth_4K_120fps×0.25_GOP30.webm" preload="metadata" loop muted playsinline hidden aria-label="旋转的地球"></video>
+      <video id="earth-right-zoom-video" src="./earth_bright_1080p_120fps×0.25_GOP30.webm" preload="metadata" loop muted playsinline hidden aria-label="旋转的地球"></video>
+    </div>
+
+    <!-- 用透明按钮接收点击，切换地球大小。 -->
+    <div id="earth-hit-clip">
+      <div class="earth-layer">
+        <button id="earth-hit" type="button" aria-label="切换地球缩放" aria-pressed="false"></button>
+      </div>
+    </div>
+  </div>
+  <!-- 预留一条初始隐藏的视频错误提示。 -->
+  <p id="status" role="status" hidden></p>
+  <!-- 绑定地球的点击交互和视频错误处理。 -->
+  <script>
+    // 获取视频图层、点击区和错误提示。
+    const earth = document.getElementById('earth');
+    const earthVisual = document.getElementById('earth-visual');
+    const normalVideo = document.getElementById('earth-video');
+    const hit = document.getElementById('earth-hit');
+    const hitClip = document.getElementById('earth-hit-clip');
+    const status = document.getElementById('status');
+    const zoomModes = {
+      standard: { video: document.getElementById('earth-zoom-video'), rateSetting: '--zoom-playback-rate' },
+      right: { video: document.getElementById('earth-right-zoom-video'), rateSetting: '--right-zoom-playback-rate' }
+    };
+    const rightZoomStart = 2 / 3; /* 水平向右偏离球心达到此半径比例时，触发右侧外缘模式。 */
+    const videoSwitchDelayMs = 0; /* 手动调校参数：换源前的额外等待（毫秒）。放大从点击起算，缩小从动画结束起算。*/
+    // 关键帧优化：放大素材的关键帧时间，最后的 48 秒表示下一圈的起点。
+    const zoomKeyframes = new Map([
+      ['./earth_4K_120fps×0.25_GOP30.webm', [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48]],
+      ['./earth_bright_1080p_120fps×0.25_GOP30.webm', [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48]]
+    ]);
+
+    const longPressMs = 250; /* 放大时按住满 250 毫秒，进入暂停状态。*/
+    const swipeMinDistance = 40; /* 滑动所需的最小水平位移，单位为 CSS 像素。 */
+    const swipeMinHorizontalRatio = 1.5; /* 滑动时水平位移与垂直位移的最小比例。 */
+    // 记录前景视频、本次换源和正在识别的鼠标按压。
+    let activeVideo = normalVideo;
+    // 请求的目标与画面大小分开记录，准备阶段再次点击也能反向。
+    let requestedZoom = null;
+    let visibleZoom = null;
+    let videoSwitch;
+    let zoomPress;
+    let swipePress;
+    let suppressPointerClick = false;
+
+    // 将系统报告的桌面可用下沿换算成壁纸视口坐标。
+    function getDesktopBottom() {
+      const desktopTop = screen.availTop ?? window.screenY;
+      return desktopTop + screen.availHeight - window.screenY;
+    }
+
+    function updateHitClip() {
+      const overlap = Math.max(0, window.innerHeight - getDesktopBottom());
+      hitClip.style.setProperty('--taskbar-overlap', `${overlap}px`);
+    }
+
+    window.addEventListener('resize', updateHitClip);
+    screen.addEventListener?.('change', updateHitClip);
+    updateHitClip();
+
+    // 显示加载或播放失败的素材名称。
+    function showVideoError(video) {
+      const filename = video.getAttribute('src').split('/').pop();
+      status.textContent = `无法播放 ${filename}。请检查该视频能否播放，以及它是否与此 HTML 文件位于同一目录。`;
+      status.hidden = false;
+    }
+
+    // 开始或恢复播放。换源打断的请求无需显示错误。
+    function playVideo(video) {
+      video.play().catch(error => {
+        if (video === activeVideo && error.name !== 'AbortError') showVideoError(video);
+      });
+    }
+
+    // 监听播放中的素材错误，候选素材由各自的换源流程处理。
+    for (const video of [normalVideo, zoomModes.standard.video, zoomModes.right.video]) {
+      video.addEventListener('error', () => {
+        if (video === activeVideo) showVideoError(video);
+      });
+    }
+
+    // 从 CSS 读取当前模式的倍速，配置无效或设置失败时使用默认值。
+    function applyPlaybackRate(video, zoom) {
+      const setting = zoomModes[zoom]?.rateSetting ?? '--earth-playback-rate';
+      const configuredRate = Number(getComputedStyle(earth).getPropertyValue(setting));
+      const fallbackRate = zoom ? normalVideo.defaultPlaybackRate : 1;
+      const rate = Number.isFinite(configuredRate) && configuredRate > 0
+        ? configuredRate
+        : fallbackRate;
+      try {
+        video.playbackRate = rate;
+      } catch {
+        video.playbackRate = fallbackRate;
+      }
+      // 将普通状态的速率设为视频加载时的默认速率。
+      if (!zoom) {
+        video.defaultPlaybackRate = video.playbackRate;
+      }
+    }
+
+    // 同步动画目标与按钮的按下状态。
+    function setZoomed(zoom) {
+      visibleZoom = zoom;
+      // 缩小时沿用当前模式的过渡时长，下次放大再更新模式。
+      if (zoom) earth.classList.toggle('is-right-zoom', zoom === 'right');
+      earth.classList.toggle('is-zoomed', Boolean(zoom));
+      hit.setAttribute('aria-pressed', String(Boolean(zoom)));
+    }
+
+    // 放大先换源和倍速再动，缩小先播放动画再换回普通素材。
+    function switchVideo(zoom) {
+      // 反向点击会结束上一次换源，避免旧回调随后覆盖新状态。
+      videoSwitch?.abort();
+      requestedZoom = zoom;
+      if (!zoom) setZoomed(null);
+      const nextVideo = zoomModes[zoom]?.video ?? normalVideo;
+      const previousVideo = activeVideo;
+      status.hidden = true;
+
+      if (nextVideo.error) {
+        requestedZoom = visibleZoom;
+        showVideoError(nextVideo);
+        return;
+      }
+      // 缩小途中重新点击时，放大素材若仍在前景，可以直接反转动画。
+      if (nextVideo === previousVideo) {
+        if (zoom) setZoomed(zoom);
+        return;
+      }
+
+      // 将候选帧回调、媒体监听和延迟计时交给本次换源统一清理。
+      const controller = new AbortController();
+      videoSwitch = controller;
+      const { signal } = controller;
+      const canConfirmFrame = typeof nextVideo.requestVideoFrameCallback === 'function';
+      let frameRequest;
+      let framePresented;
+      let seekComplete;
+      let switchDelayTimer;
+      // 候选视频开始播放前，取消操作可以回到旧视频。
+      let playbackStarted = false;
+
+      // 挂载候选层参与合成。它位于旧视频下方，并从辅助技术中隐藏。
+      nextVideo.setAttribute('aria-hidden', 'true');
+      nextVideo.classList.add('is-staged');
+      nextVideo.hidden = false;
+
+      // 换源完成或取消时，清理计时与回调，并收起未留在前景的图层。
+      signal.addEventListener('abort', () => {
+        clearTimeout(switchDelayTimer);
+        if (frameRequest !== undefined) nextVideo.cancelVideoFrameCallback(frameRequest);
+        if (!playbackStarted) restorePreviousVideo();
+        const inactiveVideo = activeVideo === nextVideo ? previousVideo : nextVideo;
+        inactiveVideo.hidden = true;
+        nextVideo.classList.remove('is-staged');
+      }, { once: true });
+
+      // 恢复旧视频的前景和播放状态，长按期间继续暂停。
+      function restorePreviousVideo() {
+        if (activeVideo !== nextVideo) return;
+        nextVideo.pause();
+        nextVideo.classList.remove('is-current');
+        nextVideo.setAttribute('aria-hidden', 'true');
+        previousVideo.classList.add('is-current');
+        previousVideo.removeAttribute('aria-hidden');
+        activeVideo = previousVideo;
+        if (!zoomPress?.paused) playVideo(previousVideo);
+      }
+
+      // 失败时撤回换源，把请求目标恢复为屏幕上的实际大小。
+      function failSwitch() {
+        if (signal.aborted) return;
+        restorePreviousVideo();
+        controller.abort();
+        requestedZoom = visibleZoom;
+        showVideoError(nextVideo);
+      }
+
+      nextVideo.addEventListener('error', failSwitch, { once: true, signal });
+
+      // 缩小时预估动画结束时刻，放大时以点击时刻为准备起点。
+      const transitions = zoom ? [] : earthVisual.getAnimations();
+      const expectedSwitchAt = performance.now() + videoSwitchDelayMs + Math.max(0, ...transitions.map(transition =>
+        transition.effect.getComputedTiming().endTime - (transition.currentTime ?? 0)
+      ));
+      let switchAllowed = false;
+      let preparedFrameReady = false;
+
+      // 时间条件满足后，候选帧也已就绪才能开始核对相位。
+      function allowSwitch() {
+        switchAllowed = true;
+        if (preparedFrameReady) waitForMatchingPhase();
+      }
+
+      // 应用可取消的额外等待，0 毫秒时直接放行。
+      function startSwitchDelay() {
+        if (signal.aborted) return;
+        if (videoSwitchDelayMs > 0) {
+          switchDelayTimer = setTimeout(allowSwitch, videoSwitchDelayMs);
+        } else {
+          allowSwitch();
+        }
+      }
+
+      // 缩小的额外等待在动画结束后起算，放大的额外等待从点击起算。
+      if (transitions.length) {
+        Promise.allSettled(transitions.map(transition => transition.finished)).then(startSwitchDelay);
+      } else {
+        startSwitchDelay();
+      }
+
+      // 以旧视频的循环时间为基准，按约一帧设置相位容差。
+      const loopDuration = previousVideo.duration;
+      const previousRate = previousVideo.playbackRate;
+      const frameTolerance = Math.max(1, previousRate) / 60;
+      const keyframeTimes = zoom ? zoomKeyframes.get(nextVideo.getAttribute('src')) : undefined;
+      let seekLeadMs = 250;
+      let seekStarted;
+      let timeAtSeek;
+      let plannedAdvance;
+
+      // 预测旧视频将到达的角度，换算成新视频的定位时间。
+      function prepareFrame() {
+        preparedFrameReady = false;
+        seekStarted = performance.now();
+        // 在预计交接时刻后预留 35 毫秒，并兼顾估算的解码耗时。
+        const leadMs = Math.max(seekLeadMs, expectedSwitchAt - seekStarted + 35);
+        // 将预计等待换算成旧视频的播放进度，取模后得到本圈内的推进量。
+        plannedAdvance = (leadMs * previousRate / 1000) % loopDuration;
+        timeAtSeek = previousVideo.currentTime;
+        const targetTime = (timeAtSeek + plannedAdvance) % loopDuration;
+        // 用两个素材的实际时长换算圈内进度。
+        let nextTime = targetTime / loopDuration * nextVideo.duration;
+        // 文件名和时长都匹配时才使用这份关键帧表。
+        if (nextVideo.duration === keyframeTimes?.at(-1)) {
+          const nextKeyIndex = keyframeTimes.findIndex(time => time > nextTime);
+          const keyBefore = keyframeTimes[nextKeyIndex - 1];
+          const keyAfter = keyframeTimes[nextKeyIndex];
+          // 跨过关键帧时间戳 2 毫秒，避免舍入后从前一个关键帧开始解码。
+          const keySeekTime = keyAfter + 0.002;
+          const advanceToKey = (keySeekTime - nextTime) * loopDuration / nextVideo.duration;
+          const decodeFraction = (nextTime - keyBefore) / (keyAfter - keyBefore);
+          // 目标落在帧组较深处时，优先在 350 毫秒内接上下一个关键帧。
+          if (decodeFraction >= 0.4 && advanceToKey / previousRate <= 0.35) {
+            plannedAdvance = (plannedAdvance + advanceToKey) % loopDuration;
+            nextTime = keySeekTime % nextVideo.duration;
+          }
+        }
+        // 每次预定位都重新确认定位和画面提交这两个条件。
+        seekComplete = false;
+        framePresented = false;
+        if (canConfirmFrame) {
+          if (frameRequest !== undefined) nextVideo.cancelVideoFrameCallback(frameRequest);
+          // 此容差用于识别收到的是哪一帧，实际换源仍使用旧时间轴上的相位容差。
+          const timestampTolerance = Math.max(0.1, frameTolerance * nextVideo.duration / loopDuration);
+
+          // 检查提交时刻与素材时间戳，过滤候选层恢复显示时带出的旧帧。
+          function confirmFrame(now, frame) {
+            if (signal.aborted) return;
+            // 用最短圈内距离比较，循环末帧与下一圈首帧也能正确对照。
+            const offset = Math.abs(frame.mediaTime - nextTime);
+            if (frame.presentationTime < seekStarted ||
+                Math.min(offset, nextVideo.duration - offset) > timestampTolerance) {
+              frameRequest = nextVideo.requestVideoFrameCallback(confirmFrame);
+              return;
+            }
+            frameRequest = undefined;
+            framePresented = true;
+            if (seekComplete) waitForReadyFrame();
+          }
+
+          // 先登记回调，再改变播放位置，避免错过定位后提交的第一帧。
+          frameRequest = nextVideo.requestVideoFrameCallback(confirmFrame);
+        }
+        nextVideo.currentTime = nextTime;
+      }
+
+      // 记录新帧准备耗时，并在时间条件满足后进入相位检查。
+      function waitForReadyFrame() {
+        // 把解码和提交画面所需的时间都算进下一次准备的余量。
+        seekLeadMs = Math.max(seekLeadMs, (performance.now() - seekStarted) * 1.25 + 70);
+        preparedFrameReady = true;
+        if (switchAllowed) waitForMatchingPhase();
+      }
+
+      // 跟随旧视频播放进度，等两层的旋转角度足够接近再交换前景。
+      function waitForMatchingPhase() {
+        if (signal.aborted) return;
+        // 长按时先搁置交接，松手会恢复本次检查。
+        if (zoomPress?.paused) {
+          zoomPress.resumeSwitch = waitForMatchingPhase;
+          return;
+        }
+        // 用预定位起点计算本圈内的推进量，跨过片尾也能比较相位。
+        const advanced = (previousVideo.currentTime - timeAtSeek + loopDuration) % loopDuration;
+        const remaining = plannedAdvance - advanced;
+        const waitForNextPass = remaining + loopDuration;
+        const estimatedSeekAdvance = seekLeadMs * previousRate / 1000;
+        // 已错过这一帧时，只有重新解码预计能更早交接才重试。
+        if (remaining < -frameTolerance && estimatedSeekAdvance < waitForNextPass - frameTolerance) {
+          prepareFrame();
+          return;
+        }
+        const offset = Math.abs(remaining);
+        const phaseDistance = Math.min(offset, loopDuration - offset);
+        if (phaseDistance > frameTolerance) {
+          requestAnimationFrame(waitForMatchingPhase);
+          return;
+        }
+
+        // 应用目标倍速并交换前景层，旧层继续覆盖可能出现的绘制空档。
+        applyPlaybackRate(nextVideo, zoom);
+        nextVideo.classList.replace('is-staged', 'is-current');
+        nextVideo.removeAttribute('aria-hidden');
+        previousVideo.classList.remove('is-current');
+        previousVideo.setAttribute('aria-hidden', 'true');
+        activeVideo = nextVideo;
+        nextVideo.play().then(() => {
+          if (signal.aborted) return;
+          playbackStarted = true;
+          // 先绘制已经换源的画面，再撤掉旧层并启动放大动画。
+          requestAnimationFrame(() => requestAnimationFrame(() => {
+            if (signal.aborted) return;
+            controller.abort();
+            if (zoom) setZoomed(zoom);
+          }));
+        }, failSwitch);
+        previousVideo.pause();
+      }
+
+      // 定位完成后仍要确认目标帧已提交。两种通知可以按任意顺序到达。
+      nextVideo.addEventListener('seeked', () => {
+        if (nextVideo.seeking) return;
+        seekComplete = true;
+        if (framePresented) {
+          waitForReadyFrame();
+        } else if (!canConfirmFrame) {
+          // 浏览器缺少视频帧回调时，让页面先经过一轮绘制。
+          requestAnimationFrame(() => requestAnimationFrame(waitForReadyFrame));
+        }
+      }, { signal });
+
+      // 获取目标素材时长后才能换算圈内位置。
+      if (nextVideo.readyState >= HTMLMediaElement.HAVE_METADATA) {
+        prepareFrame();
+      } else {
+        nextVideo.addEventListener('loadedmetadata', prepareFrame, { once: true, signal });
+      }
+    }
+
+    // 结束长按识别，恢复先前暂停的播放并控制本次点击是否有效。
+    function finishZoomPress(allowClick = false) {
+      if (!zoomPress) return;
+      const press = zoomPress;
+      zoomPress = undefined;
+      clearTimeout(press.timer);
+      suppressPointerClick = !allowClick || press.paused;
+
+      if (press.paused) {
+        playVideo(activeVideo);
+        // 若按住时还没完成换源，松手后继续等待已准备的交接帧。
+        press.resumeSwitch?.();
+      }
+    }
+
+    function finishSwipePress(allowClick = false) {
+      if (!swipePress) return;
+      swipePress = undefined;
+      suppressPointerClick = !allowClick;
+    }
+
+    // 在缩小状态下识别鼠标横向滑动，在放大状态下识别长按暂停。
+    hit.addEventListener('pointerdown', event => {
+      if (!event.isPrimary || event.button !== 0 || zoomPress || swipePress) return;
+      suppressPointerClick = false;
+      if (event.clientY >= getDesktopBottom()) return;
+
+      // 指针捕获用于继续接收移出点击区后的释放事件。
+      if (!visibleZoom) {
+        if (event.pointerType !== 'mouse' || requestedZoom || activeVideo !== normalVideo) return;
+        hit.setPointerCapture(event.pointerId);
+        swipePress = { pointerId: event.pointerId, x: event.clientX, y: event.clientY };
+        return;
+      }
+
+      hit.setPointerCapture(event.pointerId);
+      const press = { pointerId: event.pointerId, startedAt: event.timeStamp, paused: false };
+      zoomPress = press;
+      press.timer = setTimeout(() => {
+        press.paused = true;
+        activeVideo.pause();
+      }, longPressMs);
+    });
+
+    window.addEventListener('pointerup', event => {
+      if (event.pointerId === swipePress?.pointerId) {
+        const horizontalOffset = event.clientX - swipePress.x;
+        const horizontalDistance = Math.abs(horizontalOffset);
+        const verticalDistance = Math.abs(swipePress.y - event.clientY);
+        const swipedHorizontally = horizontalDistance >= swipeMinDistance
+          && horizontalDistance >= swipeMinHorizontalRatio * verticalDistance;
+        finishSwipePress(!swipedHorizontally && document.elementFromPoint(event.clientX, event.clientY) === hit);
+        if (swipedHorizontally && !requestedZoom && !visibleZoom && activeVideo === normalVideo
+            && event.clientY < getDesktopBottom()) {
+          earth.classList.toggle('is-shifted', horizontalOffset < 0);
+        }
+        return;
+      }
+
+      // 放大时短按并在地球内松开才触发缩小。
+      if (event.pointerId !== zoomPress?.pointerId) return;
+      const quickClick = event.timeStamp - zoomPress.startedAt < longPressMs
+        && document.elementFromPoint(event.clientX, event.clientY) === hit;
+      finishZoomPress(quickClick);
+    });
+
+    function cancelPointerPress(event) {
+      if (event.pointerId === swipePress?.pointerId) finishSwipePress();
+      if (event.pointerId === zoomPress?.pointerId) finishZoomPress();
+    }
+
+    // 取消按压或丢失捕获时清理手势，并恢复长按暂停的播放。
+    for (const type of ['pointercancel', 'lostpointercapture']) {
+      window.addEventListener(type, cancelPointerPress);
+    }
+    // 指针进入任务栏或在窗口外松开后返回时，结束手势。
+    window.addEventListener('pointermove', event => {
+      if (!(swipePress || zoomPress)) return;
+      if (event.buttons === 0 || event.clientY >= getDesktopBottom()) cancelPointerPress(event);
+    });
+    // 窗口失焦时清理待定手势。
+    window.addEventListener('blur', () => {
+      finishSwipePress();
+      finishZoomPress();
+    });
+
+    // 处理有效点击和键盘操作，忽略滑动、长按或无效释放产生的鼠标点击。
+    hit.addEventListener('click', event => {
+      const pointerClick = event.detail > 0;
+      if (zoomPress || (pointerClick && (swipePress || suppressPointerClick || event.clientY >= getDesktopBottom()))) return;
+      if (activeVideo.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return;
+      if (requestedZoom) {
+        switchVideo(null);
+        return;
+      }
+
+      const { left, width } = hit.getBoundingClientRect();
+      const radius = width / 2;
+      const rightEdge = pointerClick && event.clientX - (left + radius) >= rightZoomStart * radius;
+      switchVideo(rightEdge ? 'right' : 'standard');
+    });
+
+    // 首次启动使用普通视频的倍速。
+    applyPlaybackRate(normalVideo, null);
+  </script>
+</body>
+</html>
